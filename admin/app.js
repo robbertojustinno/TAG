@@ -366,7 +366,74 @@ function resetCreateForm() {
   };
 }
 
-async function fetchWithTimeout(url, options = {}, timeoutMs = CONFIG.REQUEST_TIMEOUT_MS) {
+// ROVIX: uma única verificação pública por inicialização, sem reenviar operações.
+let lastRenderHealth;
+let renderReadyUntil = 0;
+let renderPending = null;
+let renderRetryAt = 0;
+async function waitForRender() {
+  if (performance.now() < renderReadyUntil) return;
+  if (renderPending) return renderPending;
+  if (performance.now() < renderRetryAt) throw new Error('API temporariamente indisponível.');
+  const health = CONFIG.API_BASE_URL.replace(/\/$/, '') + '/health';
+  renderPending = (async () => {
+    const end = performance.now() + 120000;
+    let delay = 2000;
+    const hint = setTimeout(() => {
+      const el = document.createElement('div');
+      el.id = 'tc-wake-notice';
+      el.setAttribute('role','status');
+      el.style.cssText = 'position:fixed;bottom:14px;left:50%;transform:translateX(-50%);background:#103251;color:white;padding:10px 16px;border-radius:12px;z-index:100000;pointer-events:none;font:14px system-ui';
+      el.textContent = 'Conectando ao TagCheck… Aguarde até 2 minutos.';
+      document.body.appendChild(el);
+    }, 1800);
+    try {
+      while (performance.now() < end) {
+        if (navigator.onLine === false) throw new Error('Sem conexão.');
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), Math.min(20000,end-performance.now()));
+        let stop = false;
+        try {
+          const r = await fetch(health,{signal:ctrl.signal,cache:'no-store',credentials:'omit',redirect:'error'});
+          const copy = r.clone();
+          if (r.status === 200 && (await r.json()).ok === true && performance.now() < end) {
+            lastRenderHealth = copy;
+            renderReadyUntil = performance.now()+300000;
+            return;
+          }
+          stop = r.status >= 400 && r.status < 500 && r.status !== 408;
+        } catch { /* falha de rede ou resposta de inicialização */ }
+        finally { clearTimeout(timer); }
+        if (stop) break;
+        await new Promise(resolve => setTimeout(resolve, Math.min(delay,Math.max(0,end-performance.now()))));
+        delay = Math.min(10000,delay*2);
+      }
+      renderRetryAt = performance.now()+5000;
+      throw new Error('API indisponível. Tente novamente em instantes.');
+    } finally {
+      clearTimeout(hint);
+      document.getElementById('tc-wake-notice')?.remove();
+    }
+  })().finally(() => {renderPending=null;});
+  return renderPending;
+}
+async function fetchWithTimeout(url, options = {}, timeoutMs) {
+  const token = state.authToken;
+  const version = state.sessionVersion;
+  await waitForRender();
+  if (token !== state.authToken || version !== state.sessionVersion) throw new Error('Sessão alterada.');
+  if (new URL(url,location.href).pathname === '/health') return lastRenderHealth.clone();
+  try {
+    const result = await requestOnce(url,options,timeoutMs);
+    if (result.status >= 500) renderReadyUntil=0;
+    return result;
+  } catch (error) {
+    renderReadyUntil=0;
+    throw error;
+  }
+}
+
+async function requestOnce(url, options = {}, timeoutMs = CONFIG.REQUEST_TIMEOUT_MS) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -392,18 +459,9 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = CONFIG.REQUEST_TI
 }
 
 async function pingApi() {
-  const successVersion = state.apiSuccessVersion;
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    try {
-      const response = await fetchWithTimeout(buildUrl(CONFIG.API_BASE_URL, CONFIG.ENDPOINTS.health));
-      if (response.ok) return true;
-    } catch {
-      // Render may still be starting; retry briefly.
-    }
-    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 400));
-  }
-  if (state.apiSuccessVersion === successVersion) state.apiReachable = false;
-  return state.apiReachable === true;
+  try { await waitForRender(); state.apiReachable = true; }
+  catch { state.apiReachable = false; }
+  return state.apiReachable;
 }
 
 function canWriteEquipment() {

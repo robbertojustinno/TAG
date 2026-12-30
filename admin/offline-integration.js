@@ -180,6 +180,8 @@
     }
 
     const rows = await OFFLINE.listQueue(s.companyId);
+    if (rows.length) await waitForRender();
+    if (token !== authToken() || s.companyId !== state().companyId) return;
     for (const row of rows) {
       if (Number(row.company_id) !== Number(s.companyId)) continue;
       await OFFLINE.markQueueItem(s.companyId, row.local_id, 'syncing');
