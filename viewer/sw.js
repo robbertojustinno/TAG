@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tagcheck-viewer-fase1-metrology-v1';
+const CACHE_NAME = 'tagcheck-viewer-fase1-metrology-wake-v2';
 const APP_SHELL = [
   './',
   './index.html',
