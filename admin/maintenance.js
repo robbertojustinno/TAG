@@ -12,7 +12,8 @@
   const editor=state.isSuperadmin||['company_admin','supervisor'].includes(state.role);
   const executor=editor||state.role==='operator';
   const d=document.createElement('section');activeDialog=d;d.className='maintenance-page';
-  d.innerHTML=tcH`<header class="mp-head"><div><span class="mp-eyebrow">TAGCHECK · GESTÃO DE ATIVOS</span><h1>Manutenção preventiva</h1><p>${esc(state.companyName)} · Planejamento, controle e rastreabilidade</p></div><button type="button" data-close aria-label="Voltar aos ativos">← Voltar aos ativos</button></header><div class="mp-content"><div class="mp-notice" role="status">Carregando registros da empresa…</div><div class="mp-stats"></div><div class="mp-toolbar"><label>Buscar<input type="search" id="mpSearch" placeholder="TAG, equipamento, oficina ou atividade"></label><label>Situação<select id="mpStatus"><option value="">Todas as situações</option>${['Atrasada','Vence hoje','Próximos 7 dias','Programada','Sem programação','Inativo'].map(s=>tcH`<option value="${esc(s)}">${esc(tcL(s))}</option>`).join('')}</select></label><button type="button" id="mpNew" ${editor?'':'hidden'}>+ Novo plano</button><button type="button" id="mpImport" ${editor?'':'hidden'}>Importar planilha atualizada</button><button type="button" id="mpExport">Exportar CSV</button><button type="button" id="mpRefresh">Atualizar</button></div><div class="mp-table-wrap"><table><thead><tr>${['Atividade / TAG','Equipamento','Oficina / Local / Tipo','Responsável','Intervalo','Próxima data','Situação','Ações'].map(s=>tcH`<th>${esc(tcL(s))}</th>`).join('')}</tr></thead><tbody></tbody></table></div><section class="mp-form-panel" hidden></section></div>`;
+  const weekLabel = ({en:'ISO week', es:'Semana ISO'})[window.TAGCHECK_I18N.locale.slice(0,2)] || 'Semana ISO';
+  d.innerHTML=tcH`<header class="mp-head"><div><span class="mp-eyebrow">TAGCHECK · GESTÃO DE ATIVOS</span><h1>Manutenção preventiva</h1><p>${esc(state.companyName)} · Planejamento, controle e rastreabilidade</p></div><button type="button" data-close aria-label="Voltar aos ativos">← Voltar aos ativos</button></header><div class="mp-content"><div class="mp-notice" role="status">Carregando registros da empresa…</div><div class="mp-stats"></div><div class="mp-toolbar"><label>Buscar<input type="search" id="mpSearch" placeholder="TAG, equipamento, oficina ou atividade"></label><label>Situação<select id="mpStatus"><option value="">Todas as situações</option>${['Atrasada','Vence hoje','Próximos 7 dias','Programada','Sem programação','Inativo'].map(s=>tcH`<option value="${esc(s)}">${esc(tcL(s))}</option>`).join('')}</select></label><label>${weekLabel}<select id="mpWeek"></select></label><button type="button" id="mpNew" ${editor?'':'hidden'}>+ Novo plano</button><button type="button" id="mpImport" ${editor?'':'hidden'}>Importar planilha atualizada</button><button type="button" id="mpExport">Exportar CSV</button><button type="button" id="mpRefresh">Atualizar</button></div><div class="mp-table-wrap"><table><thead><tr>${['Atividade / TAG','Equipamento','Oficina / Local / Tipo','Responsável','Intervalo','Próxima data','Situação','Ações'].map(s=>tcH`<th>${esc(tcL(s))}</th>`).join('')}</tr></thead><tbody></tbody></table></div><section class="mp-form-panel" hidden></section></div>`;
   app.replaceChildren(d);document.title=tcL('Manutenção Preventiva · TagCheck');
   const notice=d.querySelector('.mp-notice'), panel=d.querySelector('.mp-form-panel');let plans=[],equipment=[],shown=[];
   const current=()=>d.isConnected&&state.companyId===company&&state.authToken===token;
@@ -26,13 +27,42 @@
    const result=await response.json();if(!response.ok)throw Error(typeof result.detail==='string'?result.detail:'Confira os campos e tente novamente.');return result;
   }
   const date=v=>v?new Date(v+'T12:00:00').toLocaleDateString(window.TAGCHECK_I18N.locale):'—';
+  // ISO 8601: a quinta-feira determina o ano da semana. Datas civis em UTC.
+  function weekOf(value) {
+   if (!value) return null;
+   const t = new Date(value+'T00:00:00Z');
+   if (!Number.isFinite(+t)) return null;
+   t.setUTCDate(t.getUTCDate()+3-(t.getUTCDay()+6)%7);
+   const year=t.getUTCFullYear(), first=new Date(t);
+   first.setUTCMonth(0,1);
+   const number=1+Math.floor((t-first)/604800000);
+   const key=String(year).padStart(4,'0')+'-W'+String(number).padStart(2,'0');
+   const day=n=>new Date(+t+n*86400000).toLocaleDateString(window.TAGCHECK_I18N.locale,{day:'2-digit',month:'2-digit',timeZone:'UTC'});
+   return {key, range:day(-3)+' – '+day(3)};
+  }
+  const weeks=d.querySelector('#mpWeek');
+  weeks.onchange=draw;
+  function refreshWeeks(){
+   const selected=weeks.value;
+   const options=new Map();
+   for(const plan of plans){
+    const w=weekOf(plan.next_due);
+    plan.iso_week=w?.key || '';
+    if(w) options.set(w.key,w.range);
+   }
+   const all=({en:'All weeks',es:'Todas las semanas'})[window.TAGCHECK_I18N.locale.slice(0,2)] || 'Todas as semanas';
+   weeks.replaceChildren(new Option(all,''));
+   if(selected && !options.has(selected)) options.set(selected,'0');
+   for(const key of [...options.keys()].sort()) weeks.add(new Option(key+' · '+options.get(key),key));
+   weeks.value=selected;
+  }
   function draw(){
    const q=d.querySelector('#mpSearch').value.toLocaleLowerCase(),status=d.querySelector('#mpStatus').value;
-   shown=plans.filter(p=>(!status||p.status===status)&&[p.code,p.tag,p.equipment_name,p.workshop,p.location,p.equipment_type,p.activity,p.responsible].join(' ').toLocaleLowerCase().includes(q));
+   shown=plans.filter(p=>(!weeks.value||p.iso_week===weeks.value)&&(!status||p.status===status)&&[p.code,p.tag,p.equipment_name,p.workshop,p.location,p.equipment_type,p.activity,p.responsible].join(' ').toLocaleLowerCase().includes(q));
    d.querySelector('.mp-stats').innerHTML=[['Planos ativos',plans.filter(p=>p.active).length],['Atrasadas',plans.filter(p=>p.status==='Atrasada').length],['Vencem em até 7 dias',plans.filter(p=>['Vence hoje','Próximos 7 dias'].includes(p.status)).length],['Sem programação',plans.filter(p=>p.status==='Sem programação').length]].map(([k,v])=>tcH`<article><strong>${v}</strong><span>${esc(tcL(k))}</span></article>`).join('');
-   d.querySelector('tbody').innerHTML=shown.length?shown.map(p=>tcH`<tr><td><a class="mp-plan-link" href="#plano-${p.id}" data-sheet="${p.id}" aria-label="${esc(tcL('Abrir formulário'))} ${esc(p.code)}">${esc(p.code)}</a><br>${esc(p.tag)}<br><small>${esc(p.activity)}</small></td><td>${esc(p.equipment_name)}</td><td>${esc(p.workshop||'—')}<br><small>${esc(p.location)} · ${esc(p.equipment_type)}</small></td><td>${esc(p.responsible)}</td><td>${p.interval_days} dias</td><td>${date(p.next_due)}<br><small>${p.days_remaining===null?'':p.days_remaining+' '+tcL('dia(s)')}</small></td><td><span class="mp-badge ${p.status==='Atrasada'?'mp-late':''}">${esc(tcL(p.status))}</span></td><td><div class="mp-actions"><button data-edit="${p.id}">${tcL(editor&&!p.equipment_archived?'Editar':'Detalhes')}</button>${executor&&p.active?tcH`<button data-execute="${p.id}">Registrar execução</button>`:''}<button data-history="${p.id}">Histórico</button></div></td></tr>`).join(''):tcH('<tr><td colspan="8">Nenhum plano encontrado. Cadastre um equipamento no TagCheck e crie seu primeiro plano.</td></tr>');
+   d.querySelector('tbody').innerHTML=shown.length?shown.map(p=>tcH`<tr><td><a class="mp-plan-link" href="#plano-${p.id}" data-sheet="${p.id}" aria-label="${esc(tcL('Abrir formulário'))} ${esc(p.code)}">${esc(p.code)}</a><br>${esc(p.tag)}<br><small>${esc(p.activity)}</small></td><td>${esc(p.equipment_name)}</td><td>${esc(p.workshop||'—')}<br><small>${esc(p.location)} · ${esc(p.equipment_type)}</small></td><td>${esc(p.responsible)}</td><td>${p.interval_days} dias</td><td>${date(p.next_due)}${p.iso_week?`<br><strong style="white-space:nowrap">${weekLabel} · ${p.iso_week}</strong>`:""}<br><small>${p.days_remaining===null?'':p.days_remaining+' '+tcL('dia(s)')}</small></td><td><span class="mp-badge ${p.status==='Atrasada'?'mp-late':''}">${esc(tcL(p.status))}</span></td><td><div class="mp-actions"><button data-edit="${p.id}">${tcL(editor&&!p.equipment_archived?'Editar':'Detalhes')}</button>${executor&&p.active?tcH`<button data-execute="${p.id}">Registrar execução</button>`:''}<button data-history="${p.id}">Histórico</button></div></td></tr>`).join(''):tcH('<tr><td colspan="8">Nenhum plano encontrado.</td></tr>');
   }
-  async function load(){try{[plans,equipment]=await Promise.all([api('/plans'),api('/equipment')]);draw();message('Dados da empresa atual. Os intervalos e critérios devem seguir os manuais e procedimentos aplicáveis.');}catch(e){message(e.message,true);}}
+  async function load(){try{[plans,equipment]=await Promise.all([api('/plans'),api('/equipment')]);refreshWeeks();draw();message('Dados da empresa atual. Os intervalos e critérios devem seguir os manuais e procedimentos aplicáveis.');}catch(e){message(e.message,true);}}
   function field([key,label,type,required,example],data){
    const value=key==='status'?tcL(data[key]??''):(data[key]??'');let control;const common=`name="${key}" ${required?'required':''} ${example&&typeof example==='string'?`placeholder="${esc(tcL('Ex.:'))} ${esc(tcL(example))}"`:''}`;
    if(type==='asset')control=tcH`<select ${common}><option value="">Selecione o equipamento</option>${equipment.concat(data.equipment_archived?[{id:value,tag:data.tag,name:data.equipment_name}]:[]).map(e=>tcH`<option value="${e.id}" ${e.id===value?'selected':''}>${esc(e.tag)} — ${esc(e.name)}</option>`).join('')}</select>`;
@@ -138,7 +168,7 @@
   d.querySelector('tbody').onclick=ev=>{const link=ev.target.closest('[data-sheet]');if(link){ev.preventDefault();const plan=plans.find(p=>p.id===Number(link.dataset.sheet));if(plan)sheetForm(plan);return;}const b=ev.target.closest('button');if(!b)return;const id=Number(b.dataset.edit||b.dataset.execute||b.dataset.history),p=plans.find(p=>p.id===id);if(!p)return;if(b.dataset.history)history(p);else form(p,!!b.dataset.execute);};
   d.querySelector('#mpImport').onclick=importSpreadsheet;
   d.querySelector('#mpSearch').oninput=draw;d.querySelector('#mpStatus').onchange=draw;d.querySelector('#mpNew').onclick=()=>form();d.querySelector('#mpRefresh').onclick=()=>{panel.hidden=true;load();};
-  d.querySelector('#mpExport').onclick=()=>{const fields=[['code','Código atividade'],['tag','TAG'],['equipment_name','Equipamento'],['workshop','OFICINA'],['location','LOCAL'],['equipment_type','TIPO'],['activity','Atividade resumida'],['responsible','Responsável'],['last_execution','Última execução'],['interval_days','Intervalo (dias)'],['next_due','Próxima data'],['days_remaining','Dias restantes'],['status','Situação'],['notes','Observações']];const cell=v=>'"'+String(v??'').replace(/^(?=[\s]*[=+@\-]|[\t\r\n])/,"'").replace(/"/g,'""')+'"';const csv='\uFEFF'+[fields.map(([,l])=>cell(tcL(l))).join(';'),...shown.map(p=>fields.map(([k])=>cell(k==='status'?tcL(p[k]):p[k])).join(';'))].join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='TagCheck_Manutencao_Preventiva.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
+  d.querySelector('#mpExport').onclick=()=>{const fields=[['code','Código atividade'],['tag','TAG'],['equipment_name','Equipamento'],['workshop','OFICINA'],['location','LOCAL'],['equipment_type','TIPO'],['activity','Atividade resumida'],['responsible','Responsável'],['last_execution','Última execução'],['interval_days','Intervalo (dias)'],['next_due','Próxima data'],['iso_week',weekLabel],['days_remaining','Dias restantes'],['status','Situação'],['notes','Observações']];const cell=v=>'"'+String(v??'').replace(/^(?=[\s]*[=+@\-]|[\t\r\n])/,"'").replace(/"/g,'""')+'"';const csv='\uFEFF'+[fields.map(([,l])=>cell(tcL(l))).join(';'),...shown.map(p=>fields.map(([k])=>cell(k==='status'?tcL(p[k]):p[k])).join(';'))].join('\r\n');const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));const a=document.createElement('a');a.href=url;a.download='TagCheck_Manutencao_Preventiva.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);};
   await load();
  };
  document.getElementById('maintenanceButton').onclick=()=>location.assign(window.TAGCHECK_I18N.url(new URL('manutencao/',document.baseURI).href));
